@@ -629,7 +629,7 @@
                         </div>
                         <div class="form-group">
                             <label>Hoàn tiền mặc định (% cho danh mục khác)</label>
-                            <input type="number" id="cashbackDefaultRate" placeholder="0" min="0" step="0.1">
+                            <input type="text" class="money" data-mode="pct" inputmode="decimal" autocomplete="off" id="cashbackDefaultRate" placeholder="0">
                         </div>
                     </div>
                     <div class="form-group">
@@ -760,7 +760,7 @@
                         </div>
                         <div class="form-group">
                             <label>Lãi suất (%/tháng)</label>
-                            <input type="number" id="loanRate" placeholder="0" min="0" step="0.1">
+                            <input type="text" class="money" data-mode="pct" inputmode="decimal" autocomplete="off" id="loanRate" placeholder="0">
                         </div>
                     </div>
                     <div class="form-row">
@@ -931,7 +931,7 @@
                 const d = int.replace(/\./g, '').replace(/^0+(?=\d)/, '');
                 return groupDigits(d) + (dec !== undefined ? ',' + dec.replace(/\./g, '') : '');
             });
-        // Ô phần trăm (phí quẹt): không ngăn hàng nghìn; dấu chấm lẫn dấu phẩy đều là dấu thập phân.
+        // Ô phần trăm (phí quẹt, lãi suất, tỷ lệ hoàn tiền): không ngăn hàng nghìn; dấu chấm lẫn dấu phẩy đều là dấu thập phân.
         const isPct = (input) => input.dataset.mode === 'pct';
         const prettyPct = (raw) => String(raw)
             .replace(/\./g, ',').replace(/[*xX]/g, '×').replace(/[/:]/g, '÷').replace(/[-–]/g, '−')
@@ -1553,7 +1553,7 @@
                 el.innerHTML = this.cashbackDraft.map((row, i) => `
                     <div class="cashback-row">
                         <select id="cb-cat-${i}">${opts(row.category)}</select>
-                        <input type="number" id="cb-rate-${i}" placeholder="%" min="0" step="0.1" value="${row.rate ?? ''}">
+                        <input type="text" class="money" data-mode="pct" inputmode="${IS_TOUCH ? 'none' : 'decimal'}" autocomplete="off" id="cb-rate-${i}" data-label="Tỷ lệ hoàn tiền" placeholder="%" value="${fmtPctInput(parsePct(row.rate ?? 0))}">
                         <input type="text" class="money" inputmode="${MONEY_MODE}" autocomplete="off" id="cb-cap-${i}" data-label="Mức hoàn tối đa mỗi tháng" placeholder="0 = không giới hạn" value="${fmtMoneyInput(parseMoney(row.cap ?? 0))}">
                         <button class="btn btn-sm btn-danger" onclick="app.removeCashbackRow(${i})">✕</button>
                     </div>
@@ -1574,7 +1574,7 @@
                 setMoney('currentBalance', card.currentBalance);
                 setMoney('statementAmount', card.statementAmount);
                 setMoney('minimumPayment', card.minimumPayment);
-                document.getElementById('cashbackDefaultRate').value = card.cashbackDefaultRate || '';
+                document.getElementById('cashbackDefaultRate').value = fmtPctInput(card.cashbackDefaultRate);
                 document.getElementById('statementDayFixed').value = card.statementDay || '';
                 document.getElementById('creditGroup').value = card.creditGroup || '';
                 this.populateCreditGroupList();
@@ -1597,7 +1597,7 @@
                 const existingCats = existing?.cashbackCategories || [];
                 const cashbackCategories = this.cashbackDraft.map(r => {
                     const prev = existingCats.find(c => c.category === r.category);
-                    return { category: r.category, rate: num(r.rate), cap: parseMoney(r.cap ?? 0), earned: prev ? num(prev.earned) : 0 };
+                    return { category: r.category, rate: parsePct(r.rate ?? 0), cap: parseMoney(r.cap ?? 0), earned: prev ? num(prev.earned) : 0 };
                 });
 
                 const data = {
@@ -1606,7 +1606,7 @@
                     currentBalance: moneyVal('currentBalance'),
                     statementAmount: moneyVal('statementAmount'),
                     minimumPayment: moneyVal('minimumPayment'),
-                    cashbackDefaultRate: num(document.getElementById('cashbackDefaultRate').value),
+                    cashbackDefaultRate: parsePct(document.getElementById('cashbackDefaultRate').value),
                     creditGroup: document.getElementById('creditGroup').value.trim() || null,
                     cashbackCategories,
                     cashbackCycle: existing?.cashbackCycle || this.currentCycle(),
@@ -2309,7 +2309,7 @@
                 this.populateBorrowerList();
                 setMoney('loanPrincipal', loan.principal);
                 document.getElementById('loanType').value = loan.loanType || 'installment';
-                document.getElementById('loanRate').value = loan.interestRate || '';
+                document.getElementById('loanRate').value = fmtPctInput(loan.interestRate);
                 document.getElementById('loanStartDate').value = loan.startDate || '';
                 document.getElementById('loanDueDate').value = loan.dueDate || '';
                 document.getElementById('loanNextPaymentDate').value = loan.nextPaymentDate || '';
@@ -2328,7 +2328,7 @@
                     borrowerName, principal,
                     loanLabel: document.getElementById('loanLabel').value.trim(),
                     loanType: document.getElementById('loanType').value,
-                    interestRate: num(document.getElementById('loanRate').value),
+                    interestRate: parsePct(document.getElementById('loanRate').value),
                     startDate: document.getElementById('loanStartDate').value || null,
                     dueDate: document.getElementById('loanDueDate').value || null,
                     nextPaymentDate: document.getElementById('loanNextPaymentDate').value || null,
