@@ -679,7 +679,7 @@
                     <div class="form-row-3">
                         <div class="form-group">
                             <label>Phí quẹt (%)</label>
-                            <input type="number" id="txFeeRate" placeholder="VD: 1,8" min="0" step="0.01" inputmode="decimal" oninput="app.updateCashPreview()">
+                            <input type="text" class="money" data-mode="pct" inputmode="decimal" autocomplete="off" id="txFeeRate" placeholder="VD: 1,8" oninput="app.updateCashPreview()">
                         </div>
                         <div class="form-group">
                             <label>Hình thức</label>
@@ -931,13 +931,26 @@
                 const d = int.replace(/\./g, '').replace(/^0+(?=\d)/, '');
                 return groupDigits(d) + (dec !== undefined ? ',' + dec.replace(/\./g, '') : '');
             });
+        // Ô phần trăm (phí quẹt): không ngăn hàng nghìn; dấu chấm lẫn dấu phẩy đều là dấu thập phân.
+        const isPct = (input) => input.dataset.mode === 'pct';
+        const prettyPct = (raw) => String(raw)
+            .replace(/\./g, ',').replace(/[*xX]/g, '×').replace(/[/:]/g, '÷').replace(/[-–]/g, '−')
+            .replace(/[^\d,+−×÷%()]/g, '');
+        const parsePct = (v) => {
+            if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : 0;
+            const r = evalExpr(trimExpr(prettyPct(v == null ? '' : v)));
+            return r == null || r < 0 ? 0 : Math.round(r * 10000) / 10000;
+        };
+        const fmtPctInput = (n) => { const x = Math.round((Number(n) || 0) * 10000) / 10000; return x > 0 ? String(x).replace('.', ',') : ''; };
+        const prettyOf = (input) => (isPct(input) ? prettyPct : prettyExpr);
         // Định dạng lại ngay khi gõ, giữ con trỏ đúng chỗ.
         const liveFormat = (input) => {
             const old = input.value;
-            const next = prettyExpr(old);
+            const pretty = prettyOf(input);
+            const next = pretty(old);
             if (next === old) return;
             const pos = input.selectionStart ?? old.length;
-            const sig = prettyExpr(old.slice(0, pos)).replace(/\./g, '').length;
+            const sig = pretty(old.slice(0, pos)).replace(/\./g, '').length;
             input.value = next;
             let p = 0, seen = 0;
             while (p < next.length && seen < sig) { if (next[p] !== '.') seen++; p++; }
@@ -945,12 +958,13 @@
         };
         // Chốt giá trị khi rời ô / bấm "=": thay phép tính bằng kết quả đã làm tròn.
         const commitMoney = (input) => {
-            const raw = trimExpr(input.value);
+            const pct = isPct(input);
+            const raw = trimExpr(pct ? prettyPct(input.value) : input.value);
             if (!raw) { input.value = ''; input.classList.remove('invalid'); return true; }
             const r = evalExpr(raw);
             if (r == null || r < 0) { input.classList.add('invalid'); return false; }
             input.classList.remove('invalid');
-            input.value = fmtMoneyInput(r);
+            input.value = pct ? fmtPctInput(r) : fmtMoneyInput(r);
             return true;
         };
         // Đọc nhanh độ lớn: 1.800.000 → "1,8 triệu".
@@ -1004,7 +1018,7 @@
                 clearTimeout(this.padTimer);
                 this.input = input;
                 const label = input.dataset.label || input.closest('.form-group')?.querySelector('label')?.textContent || 'Số tiền';
-                document.getElementById('calcLabel').textContent = label.replace(/\s*\(₫\)\s*/, '');
+                document.getElementById('calcLabel').textContent = label.replace(/\s*\((₫|%)\)\s*/, '');
                 this.el.classList.remove('hidden');
                 this.refresh();
                 this.place();
@@ -1041,21 +1055,25 @@
             },
             refresh() {
                 if (!this.input || !this.el) return;
-                const raw = trimExpr(this.input.value);
+                const pct = isPct(this.input);
+                const raw = trimExpr(pct ? prettyPct(this.input.value) : this.input.value);
                 const r = raw ? evalExpr(raw) : null;
                 const ok = r != null && r >= 0;
                 const n = ok ? Math.round(r) : 0;
-                document.getElementById('calcResult').textContent = ok ? `= ${groupDigits(n)} ₫` : (raw ? 'Chưa hợp lệ' : '—');
-                document.getElementById('calcWords').textContent = ok ? shortVN(n) : '';
+                const shown = pct ? `= ${fmtPctInput(r) || '0'} %` : `= ${groupDigits(n)} ₫`;
+                document.getElementById('calcResult').textContent = ok ? shown : (raw ? 'Chưa hợp lệ' : '—');
+                document.getElementById('calcWords').textContent = ok && !pct ? shortVN(n) : '';
             },
             press(k) {
                 const inp = this.input;
                 if (!inp || !inp.isConnected) return this.close();
                 if (k === 'done') { this.lastPress = 0; commitMoney(inp); inp.blur(); this.close(); return; }
                 this.lastPress = Date.now();
-                if (document.activeElement !== inp) inp.focus({ preventScroll: true });
+                const hadFocus = document.activeElement === inp;
+                if (!hadFocus) inp.focus({ preventScroll: true });
                 let v = inp.value;
                 let a = inp.selectionStart ?? v.length, b = inp.selectionEnd ?? v.length;
+                if (!hadFocus) a = b = v.length;
                 const isOp = '+−×÷'.includes(k);
                 if (k === '=') {
                     commitMoney(inp);
@@ -1913,7 +1931,7 @@
                 document.getElementById('txCategoryHint').classList.toggle('hidden', !on);
                 const fee = document.getElementById('txFeeRate');
                 // Nhớ mức phí lần trước để khỏi gõ lại.
-                if (on && !fee.value) fee.value = localStorage.getItem('lastCashFeeRate') || '';
+                if (on && !fee.value) fee.value = fmtPctInput(num(localStorage.getItem('lastCashFeeRate')));
                 const inst = document.getElementById('txPayType').value === 'installment';
                 document.getElementById('txInstallGroup').classList.toggle('hidden', !inst);
                 this.updateCashPreview();
@@ -1924,7 +1942,7 @@
                 if (!document.getElementById('txIsCash').checked) { el.innerHTML = ''; return; }
                 const amount = moneyVal('txAmount');
                 if (!amount) { el.innerHTML = 'Nhập số tiền quẹt ở trên để xem phí và tiền thực nhận.'; return; }
-                const c = this.cashInfo(amount, document.getElementById('txFeeRate').value,
+                const c = this.cashInfo(amount, parsePct(document.getElementById('txFeeRate').value),
                     document.getElementById('txPayType').value, document.getElementById('txInstallMonths').value);
                 el.innerHTML = `Phí quẹt <strong>${fmtVND(c.feeAmount)}</strong> · thực nhận <strong>${fmtVND(c.net)}</strong>`
                     + (c.months > 0 ? ` · góp ≈ <strong>${fmtVND(c.monthly)}</strong>/tháng × ${c.months} tháng` : '')
@@ -1934,7 +1952,7 @@
             readCashFields(amount, ids) {
                 const on = document.getElementById(ids.on)?.checked;
                 if (!on) return { isCash: false, feeRate: 0, feeAmount: 0, payType: null, installmentMonths: 0 };
-                const feeRate = num(document.getElementById(ids.fee).value);
+                const feeRate = parsePct(document.getElementById(ids.fee).value);
                 const payType = document.getElementById(ids.type).value === 'installment' ? 'installment' : 'one_time';
                 const months = Math.floor(num(document.getElementById(ids.months).value));
                 if (feeRate < 0 || feeRate >= 100) { alert('Phí quẹt (%) không hợp lệ'); return null; }
@@ -2149,7 +2167,7 @@
                                     <span>💵 Giao dịch quẹt thẻ rút tiền</span>
                                 </label>
                                 <div id="edit-tx-cashbox-${t.id}" class="form-row-3 ${t.isCash ? '' : 'hidden'}">
-                                    <div class="form-group" style="margin-bottom:10px;"><label>Phí quẹt (%)</label><input type="number" id="edit-tx-fee-${t.id}" value="${t.isCash ? num(t.feeRate) : ''}" min="0" step="0.01" inputmode="decimal"></div>
+                                    <div class="form-group" style="margin-bottom:10px;"><label>Phí quẹt (%)</label><input type="text" class="money" data-mode="pct" inputmode="${IS_TOUCH ? 'none' : 'decimal'}" autocomplete="off" id="edit-tx-fee-${t.id}" value="${t.isCash ? fmtPctInput(t.feeRate) : ''}" placeholder="VD: 1,8"></div>
                                     <div class="form-group" style="margin-bottom:10px;"><label>Hình thức</label><select id="edit-tx-paytype-${t.id}"><option value="one_time">Quẹt 1 lần</option><option value="installment" ${t.payType === 'installment' ? 'selected' : ''}>Trả góp</option></select></div>
                                     <div class="form-group" style="margin-bottom:10px;"><label>Số tháng (nếu trả góp)</label><input type="number" id="edit-tx-months-${t.id}" value="${num(t.installmentMonths) || ''}" min="1" step="1" inputmode="numeric"></div>
                                 </div>
