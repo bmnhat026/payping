@@ -1,6 +1,6 @@
 // Service Worker cho PingPay PWA
 // Bump CACHE_NAME mỗi lần deploy để force refresh client.
-const CACHE_NAME = 'pingpay-v23';
+const CACHE_NAME = 'pingpay-v25';
 const APP_SHELL = [
   './',
   './index.html',

@@ -2,9 +2,14 @@
 # Database vẫn dùng Firebase Firestore (gọi trực tiếp từ trình duyệt).
 
 [build]
-  # Không có bước build — publish thẳng thư mục gốc.
-  publish = "."
-  command = ""
+  # Chỉ đưa các tệp của app lên web; mã máy chủ (netlify/functions) và node_modules nằm ngoài.
+  command = "mkdir -p dist && cp index.html manifest.json sw.js dist/"
+  publish = "dist"
+
+# Hàm đọc ảnh sao kê (netlify/functions/read-statement.mts) dùng Netlify AI Gateway, không cần khoá.
+# Biến môi trường tuỳ chọn, đặt trên trang quản trị Netlify (đặt ở tệp này hàm sẽ không đọc được):
+#   ANTHROPIC_API_KEY          dùng khoá Claude riêng thay cho AI Gateway
+#   STATEMENT_ALLOWED_EMAILS   chỉ cho các email này đọc sao kê, cách nhau dấu phẩy
 
 # PWA: cho phép service worker kiểm soát toàn site + không cache file sw.js
 [[headers]]
