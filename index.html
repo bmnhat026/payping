@@ -350,6 +350,18 @@
         .ios-install-banner li::before { content: '→ '; font-weight: bold; color: var(--primary); }
         .close-banner { background: var(--white); border: 1px solid var(--border); color: var(--dark); padding: 8px 14px; border-radius: var(--radius-sm); cursor: pointer; margin-top: 10px; font-weight: 600; }
 
+        /* ---------- Tải ảnh sao kê ---------- */
+        .stmt-panel { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; margin-bottom: 18px; }
+        .stmt-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+        .stmt-item { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+        .stmt-title { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+        .stmt-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; padding: 3px 0; color: var(--ink-2); }
+        .stmt-line .old { color: var(--gray); text-decoration: line-through; margin-right: 6px; }
+        .stmt-line strong { color: var(--dark); }
+        .stmt-why { background: var(--warning-soft); color: var(--warning); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13px; margin-bottom: 12px; }
+        .stmt-busy { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); }
+        .stmt-busy .spin { width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.9s linear infinite; flex-shrink: 0; }
+
         /* Global toast */
         .toast {
             position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
@@ -565,15 +577,27 @@
             <div class="panel">
                 <div class="panel-header">
                     <h2>💳 Thẻ tín dụng</h2>
-                    <button class="btn btn-success" onclick="app.showCardForm()">➕ Thêm thẻ</button>
+                    <div class="row-flex">
+                        <button class="btn btn-secondary" id="stmtUploadBtn" onclick="document.getElementById('stmtFiles').click()">📷 Tải ảnh sao kê</button>
+                        <button class="btn btn-success" onclick="app.showCardForm()">➕ Thêm thẻ</button>
+                    </div>
                 </div>
+                <input type="file" id="stmtFiles" class="hidden" accept="image/*,application/pdf" multiple onchange="app.onStatementFiles(this)">
+                <div id="statementPanel"></div>
 
                 <!-- Card form (add + edit) -->
                 <div id="cardForm" class="hidden inline-form">
                     <h3 id="cardFormTitle" class="section-title" style="margin-top:0;">Thêm thẻ tín dụng</h3>
-                    <div class="form-group">
-                        <label>Tên thẻ</label>
-                        <input type="text" id="cardName" placeholder="VD: Techcombank Visa, VPBank Mastercard">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Tên thẻ</label>
+                            <input type="text" id="cardName" placeholder="VD: Techcombank Visa, VPBank Mastercard">
+                        </div>
+                        <div class="form-group">
+                            <label>4 số cuối của thẻ</label>
+                            <input type="text" id="cardLast4" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="VD: 1234">
+                            <small>Để app nhận ra đúng thẻ khi bạn tải ảnh sao kê.</small>
+                        </div>
                     </div>
 
                     <div class="form-group">
@@ -1230,6 +1254,8 @@
                 this.unsub = {};
                 this.cards = []; this.transactions = []; this.loans = [];
                 this.loanRepayments = {};
+                this.stmtItems = [];
+                this.renderStatementPanel();
             },
 
             // ---------- UI plumbing ----------
@@ -1495,7 +1521,7 @@
                 document.getElementById('dueDate').value = '';
                 document.getElementById('transactionDate').value = '';
                 document.getElementById('daysToAdd').value = '20';
-                ['cashbackDefaultRate', 'statementDayFixed', 'creditGroup'].forEach(id => document.getElementById(id).value = '');
+                ['cardLast4', 'cashbackDefaultRate', 'statementDayFixed', 'creditGroup'].forEach(id => document.getElementById(id).value = '');
                 ['creditLimit', 'currentBalance', 'statementAmount', 'minimumPayment'].forEach(id => setMoney(id, 0));
                 this.populateCreditGroupList();
                 this.onCardTypeChange();
@@ -1566,6 +1592,7 @@
                 this.editingCardId = cardId;
                 document.getElementById('cardFormTitle').textContent = 'Chỉnh sửa thẻ';
                 document.getElementById('cardName').value = card.name || '';
+                document.getElementById('cardLast4').value = card.last4 || '';
                 document.getElementById('cardType').value = card.type || 'fixed';
                 document.getElementById('dueDate').value = card.originalDueDate || '';
                 document.getElementById('transactionDate').value = card.transactionDate || '';
@@ -1589,6 +1616,8 @@
             async saveCard() {
                 const name = document.getElementById('cardName').value.trim();
                 if (!name) return alert('Vui lòng nhập tên thẻ');
+                const last4 = document.getElementById('cardLast4').value.trim();
+                if (last4 && !/^\d{4}$/.test(last4)) return alert('4 số cuối của thẻ phải gồm đúng 4 chữ số');
                 const type = document.getElementById('cardType').value;
                 this.syncCashbackDraftFromDom();
 
@@ -1602,6 +1631,7 @@
 
                 const data = {
                     name, type,
+                    last4: last4 || null,
                     creditLimit: moneyVal('creditLimit'),
                     currentBalance: moneyVal('currentBalance'),
                     statementAmount: moneyVal('statementAmount'),
@@ -1832,6 +1862,19 @@
                             </div>
                         </details>` : '';
 
+                    // (5) Các kỳ sao kê đã đọc từ ảnh.
+                    const stmts = card.statements || [];
+                    const stmtSection = stmts.length ? `
+                        <details class="fold" ${this.foldAttrs('st-' + card.id)}>
+                            <summary><span class="fold-title">🧾 Sao kê đã lưu</span><span class="fold-meta">${stmts.length} kỳ</span></summary>
+                            <div style="margin-top:6px;">
+                                ${stmts.map(x => `<div class="cb-item" style="display:flex; justify-content:space-between; gap:8px;">
+                                    <span>Chốt ${fmtDate(x.statementDate)} <span class="text-gray">· hạn ${fmtDM(x.dueDate)}</span></span>
+                                    <strong>${fmtVND(x.amount)}</strong>
+                                </div>`).join('')}
+                            </div>
+                        </details>` : '';
+
                     // Form ghi nhận thanh toán: nhập số tiền (mặc định = số cần trả), hỗ trợ trả một phần.
                     const payForm = settled ? '' : `
                         <div id="pay-form-${card.id}" class="hidden" style="margin-top:10px; background:var(--light); padding:12px; border-radius:8px;">
@@ -1859,6 +1902,7 @@
                             ${usage}
                             ${swipe}
                             ${cashbackSection}
+                            ${stmtSection}
                             <div class="action-bar">
                                 ${settled ? '' : `<button class="btn btn-sm btn-success" onclick="app.togglePayForm('${card.id}')">💵 Ghi nhận thanh toán</button>`}
                                 <span class="spacer"></span>
@@ -1874,6 +1918,347 @@
                             ${payForm}
                         </div>`;
                 }).join('');
+            },
+
+            // ============================================================
+            //  TẢI ẢNH SAO KÊ → ĐỌC BẰNG AI → TỰ CẬP NHẬT THẺ
+            //  Nhận đúng thẻ theo 4 số cuối và số liệu hợp lý → ghi luôn (có nút Hoàn tác).
+            //  Có điểm nào nghi ngờ → hiện form để người dùng xem lại rồi mới ghi.
+            // ============================================================
+            stmtItems: [],
+            stmtBusy: '',
+
+            async onStatementFiles(input) {
+                const files = [...input.files];
+                input.value = '';   // chọn lại đúng tệp cũ vẫn chạy
+                if (!files.length || this.stmtBusy) return;
+                if (this.cards.length === 0) return this.showMessage('Hãy thêm thẻ trước rồi tải ảnh sao kê', true);
+                if (this.stmtItems.some(x => x.status === 'review') && !confirm('Còn sao kê chưa lưu ở lần tải trước. Bỏ qua và đọc ảnh mới?')) return;
+                this.stmtItems = [];
+                this.setStmtBusy('Đang chuẩn bị ảnh…');
+                try {
+                    const payload = await this.prepareStatementFiles(files);
+                    this.setStmtBusy('Đang đọc sao kê, thường mất 10–30 giây…');
+                    const list = await this.readStatements(payload);
+                    if (!list.length) throw new Error('Không thấy sao kê thẻ tín dụng nào trong ảnh.');
+                    this.stmtItems = list.map(st => {
+                        const m = this.matchStatementCard(st);
+                        return { st, cardId: m.card ? m.card.id : '', sure: m.sure, status: 'review', reasons: [] };
+                    });
+                    for (const it of this.stmtItems) {
+                        it.reasons = this.statementReasons(it);
+                        if (!it.reasons.length) await this.applyStatement(it);
+                    }
+                    const done = this.stmtItems.filter(x => x.status === 'done').length;
+                    const left = this.stmtItems.length - done;
+                    this.showMessage([done ? `Đã cập nhật ${done} thẻ` : '', left ? `${left} sao kê cần bạn xem lại` : ''].filter(Boolean).join(' · '));
+                } catch (e) {
+                    console.error('statement upload:', e);
+                    this.showMessage(e.name === 'TimeoutError' ? 'Đọc ảnh quá lâu, hãy thử lại với ít ảnh hơn' : (e.userMessage || e.message), true);
+                }
+                this.setStmtBusy('');
+            },
+            setStmtBusy(text) {
+                this.stmtBusy = text;
+                document.getElementById('stmtUploadBtn').disabled = !!text;
+                this.renderStatementPanel();
+            },
+
+            // Thu nhỏ ảnh để vừa giới hạn 6 MB mỗi lần gửi của Netlify. Ảnh chụp cuộn rất dài được cắt
+            // thành nhiều đoạn chồng nhau, vì thu nhỏ cả ảnh thì chữ sẽ không đọc được.
+            async prepareStatementFiles(files) {
+                const LIMIT = 5500000;
+                for (const [side, quality] of [[2200, 0.85], [1700, 0.7]]) {
+                    const out = [];
+                    for (const f of files) {
+                        if (f.type === 'application/pdf') out.push({ type: f.type, data: await this.blobToBase64(f) });
+                        else out.push(...await this.imageToParts(f, side, quality));
+                    }
+                    if (out.length > 12) throw new Error('Nhiều ảnh quá, hãy tải từng thẻ một');
+                    if (out.reduce((s, x) => s + x.data.length, 0) <= LIMIT) return out;
+                }
+                throw new Error('Tệp quá nặng, hãy tải từng thẻ một');
+            },
+            blobToBase64(blob) {
+                return new Promise((ok, no) => {
+                    const r = new FileReader();
+                    r.onload = () => ok(String(r.result).split(',')[1] || '');
+                    r.onerror = () => no(new Error('Không đọc được tệp'));
+                    r.readAsDataURL(blob);
+                });
+            },
+            async imageToParts(file, side, quality) {
+                const url = URL.createObjectURL(file);
+                try {
+                    const img = new Image();
+                    img.src = url;
+                    try { await img.decode(); } catch (e) { throw new Error(`Không mở được ảnh "${file.name}"`); }
+                    const w = img.naturalWidth, h = img.naturalHeight;
+                    const tall = h > w * 2.4;
+                    const partH = tall ? Math.round(w * 1.8) : h;
+                    const step = Math.round(partH * 0.9);   // chồng 10% để không cắt mất dòng chữ
+                    const parts = [];
+                    for (let y = 0; ; y += step) {
+                        const ph = Math.min(partH, h - y);
+                        const k = Math.min(1, side / Math.max(w, ph));
+                        const c = document.createElement('canvas');
+                        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(ph * k));
+                        const g = c.getContext('2d');
+                        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+                        g.drawImage(img, 0, y, w, ph, 0, 0, c.width, c.height);
+                        const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', quality));
+                        if (!blob) throw new Error(`Không xử lý được ảnh "${file.name}"`);
+                        parts.push({ type: 'image/jpeg', data: await this.blobToBase64(blob) });
+                        if (y + ph >= h) return parts;
+                        if (parts.length > 12) throw new Error('Ảnh quá dài, hãy cắt bớt rồi tải lại');
+                    }
+                } finally { URL.revokeObjectURL(url); }
+            },
+            async readStatements(files) {
+                const token = await this.currentUser.getIdToken();
+                let res;
+                try {
+                    res = await fetch('/api/read-statement', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                        body: JSON.stringify({ files }),
+                        signal: AbortSignal.timeout(65000),
+                    });
+                } catch (e) {
+                    if (e.name !== 'TimeoutError') e.userMessage = 'Không kết nối được máy chủ, kiểm tra mạng rồi thử lại';
+                    throw e;
+                }
+                const body = await res.json().catch(() => null);
+                if (res.status === 429 && !body) throw new Error('Bạn tải hơi nhanh, hãy đợi 1 phút rồi thử lại');
+                if (!res.ok || !Array.isArray(body?.statements)) throw new Error(body?.error || `Máy chủ đọc sao kê gặp lỗi (${res.status})`);
+                return body.statements;
+            },
+
+            // Chỉ khớp 4 số cuối mới coi là chắc chắn. Trùng tên ngân hàng chỉ dùng để gợi ý sẵn thẻ trong form.
+            matchStatementCard(st) {
+                const exact = st.last4 ? this.cards.filter(c => c.last4 === st.last4) : [];
+                if (exact.length === 1) return { card: exact[0], sure: true };
+                const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]/g, '');
+                const bank = norm(st.bankName);
+                const pool = exact.length ? exact : this.cards.filter(c => bank && norm(c.name).includes(bank) && !(c.last4 && st.last4));
+                return { card: pool.length === 1 ? pool[0] : null, sure: false };
+            },
+
+            // Vì sao sao kê này không được tự ghi. Mảng rỗng = đủ tin cậy để ghi luôn.
+            statementReasons(it) {
+                const { st } = it, why = [];
+                const card = this.cards.find(c => c.id === it.cardId);
+                if (!card) why.push('Chưa biết sao kê này của thẻ nào, hãy chọn thẻ.');
+                else if (!it.sure) why.push('Kiểm tra giúp có đúng thẻ này không. Lưu xong app sẽ nhớ 4 số cuối, tháng sau tự nhận.');
+                const missing = [['statementAmount', 'số tiền cần trả'], ['minimumPayment', 'số tối thiểu'], ['statementDate', 'ngày sao kê'], ['dueDate', 'ngày đến hạn']]
+                    .filter(([k]) => st[k] == null).map(([, l]) => l);
+                if (missing.length) why.push(`Không đọc được ${missing.join(', ')}.`);
+                else if (!st.clear) why.push('Ảnh có chỗ không rõ, hãy so lại số với sao kê.');
+                if (st.minimumPayment != null && st.statementAmount != null && st.minimumPayment > st.statementAmount) why.push('Số tối thiểu đang lớn hơn số cần trả.');
+                if (st.statementDate && st.dueDate) {
+                    const gap = this.dayGap(st.statementDate, st.dueDate);
+                    if (gap < 5 || gap > 60) why.push('Khoảng cách từ ngày sao kê đến hạn trả không bình thường.');
+                }
+                if (st.statementDate && this.getDaysUntil(this.localDate(st.statementDate)) > 0) why.push('Ngày sao kê nằm ở tương lai.');
+                if (card && st.statementDate) {
+                    const saved = card.statements || [];
+                    if (saved.some(x => x.statementDate === st.statementDate)) why.push('Kỳ sao kê này đã lưu rồi. Lưu lại sẽ ghi đè số còn phải trả.');
+                    else if (saved.some(x => x.statementDate > st.statementDate)) why.push('Thẻ đã có sao kê mới hơn, đây là kỳ cũ.');
+                    else if (st.dueDate && card.nextDueDate && this.dayGap(st.dueDate, toISODate(new Date(card.nextDueDate))) >= 20) why.push('Sao kê này thuộc kỳ cũ hơn kỳ đang theo dõi, có thể bạn đã trả rồi.');
+                    if (card.lastPaidDate && toISODate(new Date(card.lastPaidDate)) > st.statementDate) why.push('Bạn đã ghi nhận một lần thanh toán sau ngày sao kê. Nếu lần đó trả cho kỳ này, hãy trừ ra khỏi số cần trả.');
+                }
+                if (st.dueDate && this.getDaysUntil(this.localDate(st.dueDate)) < 0) why.push('Hạn trả của sao kê này đã qua.');
+                if (it.cardId && this.stmtItems.filter(x => x.cardId === it.cardId && x.status !== 'skipped').length > 1) why.push('Có hơn một sao kê cho cùng thẻ này trong lần tải.');
+                return why;
+            },
+            localDate(iso) { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); },
+            dayGap(a, b) { return Math.round((this.localDate(b) - this.localDate(a)) / 86400000); },
+
+            // Các trường của thẻ thay đổi theo sao kê.
+            buildCardUpdateFromStatement(card, st) {
+                const due = this.localDate(st.dueDate), stmt = this.localDate(st.statementDate);
+                const clamp = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+                const upd = {
+                    statementAmount: st.statementAmount,
+                    minimumPayment: st.minimumPayment,
+                    nextDueDate: due.toISOString(),
+                    isPaid: false,
+                    updatedAt: new Date().toISOString(),
+                };
+                if (st.last4) upd.last4 = st.last4;
+
+                // Hạn rơi vào ngày nghỉ hay được ngân hàng dời muộn 1–3 ngày: chỉ áp dụng cho kỳ này,
+                // không đổi ngày đến hạn cố định, để kỳ sau không bị nhắc trễ.
+                if (card.type === 'variable') {
+                    const gap = this.dayGap(st.statementDate, st.dueDate);
+                    const late = gap - num(card.daysToAdd);
+                    upd.transactionDate = st.statementDate;
+                    if (late < 0 || late > 3) { upd.daysToAdd = gap; upd.estimatedCycleDays = gap; }
+                } else {
+                    const dom = card.originalDueDate ? this.localDate(card.originalDueDate).getDate() : 0;
+                    let usual = dom ? clamp(due.getFullYear(), due.getMonth(), dom) : null;
+                    if (usual && usual > due) usual = clamp(due.getFullYear(), due.getMonth() - 1, dom);
+                    const late = usual ? Math.round((due - usual) / 86400000) : 99;
+                    if (late > 3) upd.originalDueDate = st.dueDate;
+                    const sd = num(card.statementDay);
+                    if (!sd || clamp(stmt.getFullYear(), stmt.getMonth(), sd).getDate() !== stmt.getDate()) upd.statementDay = stmt.getDate();
+                }
+
+                // Dư nợ = số trên sao kê + các giao dịch đã ghi sau ngày sao kê. Thẻ còn trả góp: sao kê
+                // không gồm phần góp chưa đến kỳ, nên không hạ dư nợ xuống dưới mức đang theo dõi.
+                const mine = this.transactions.filter(t => t.cardId === card.id);
+                const later = mine.filter(t => String(t.date) > st.statementDate).reduce((s, t) => s + num(t.amount), 0);
+                const paying = mine.some(t => t.payType === 'installment' && t.date && toISODate(addMonths(t.date, num(t.installmentMonths))) > st.statementDate);
+                const balance = st.statementAmount + later;
+                upd.currentBalance = paying ? Math.max(balance, num(card.currentBalance)) : balance;
+
+                const row = { statementDate: st.statementDate, dueDate: st.dueDate, amount: st.statementAmount, minimum: st.minimumPayment, savedAt: upd.updatedAt };
+                upd.statements = [row, ...(card.statements || []).filter(x => x.statementDate !== st.statementDate)]
+                    .sort((a, b) => b.statementDate.localeCompare(a.statementDate)).slice(0, 24);
+                return upd;
+            },
+
+            async applyStatement(it) {
+                try {
+                    await runTransaction(db, async (t) => {
+                        const ref = doc(db, 'cards', it.cardId);
+                        const snap = await t.get(ref);
+                        if (!snap.exists()) throw new Error('Thẻ không tồn tại');
+                        const fresh = { id: it.cardId, ...snap.data() };
+                        const upd = this.buildCardUpdateFromStatement(fresh, it.st);
+                        it.before = Object.fromEntries(Object.keys(upd).map(k => [k, fresh[k] === undefined ? null : fresh[k]]));
+                        it.after = upd;
+                        it.cardName = fresh.name;
+                        t.update(ref, upd);
+                    });
+                    it.status = 'done';
+                    return true;
+                } catch (e) {
+                    console.error('applyStatement:', e);
+                    it.reasons = ['Chưa lưu được, kiểm tra kết nối rồi bấm lưu lại.'];
+                    return false;
+                }
+            },
+            async undoStatement(i) {
+                const it = this.stmtItems[i];
+                if (!it || it.status !== 'done') return;
+                try {
+                    await runTransaction(db, async (t) => {
+                        const ref = doc(db, 'cards', it.cardId);
+                        const snap = await t.get(ref);
+                        // Thẻ đã đổi tiếp (ghi giao dịch, thanh toán…) thì trả về số cũ sẽ làm mất thay đổi đó.
+                        if (!snap.exists() || snap.data().updatedAt !== it.after.updatedAt) throw Object.assign(new Error('changed'), { changed: true });
+                        t.update(ref, { ...it.before, updatedAt: new Date().toISOString() });
+                    });
+                    it.status = 'undone';
+                    this.showMessage(`Đã trả thẻ ${it.cardName} về số cũ`);
+                } catch (e) {
+                    console.error('undoStatement:', e);
+                    this.showMessage(e.changed ? 'Thẻ đã có thay đổi mới sau đó, không hoàn tác được. Hãy sửa trực tiếp trên thẻ.' : 'Lỗi khi hoàn tác, thử lại', true);
+                }
+                this.renderStatementPanel();
+            },
+
+            // Lấy giá trị đang gõ trong các form xem lại, để vẽ lại khung không làm mất.
+            syncStatementForms() {
+                this.stmtItems.forEach((it, i) => {
+                    const val = (k) => document.getElementById(`st-${k}-${i}`)?.value;
+                    if (it.status !== 'review' || val('amount') === undefined) return;
+                    const money = (v) => v.trim() === '' ? null : parseMoney(v);
+                    it.st = { ...it.st, statementAmount: money(val('amount')), minimumPayment: money(val('min')), statementDate: val('date') || null, dueDate: val('due') || null };
+                    it.cardId = val('card');
+                });
+            },
+            onStatementCardChange(i) {
+                this.syncStatementForms();
+                const it = this.stmtItems[i];
+                const card = this.cards.find(c => c.id === it.cardId);
+                it.sure = !!(card && it.st.last4 && card.last4 === it.st.last4);
+                it.reasons = this.statementReasons(it);
+                this.renderStatementPanel();
+            },
+            async confirmStatement(i) {
+                this.syncStatementForms();
+                const it = this.stmtItems[i];
+                const { st } = it;
+                if (!it.cardId) return alert('Vui lòng chọn thẻ');
+                if (st.statementAmount == null) {
+                    // Ô tiền của app hiện số 0 thành ô trống, nên phải hỏi lại thay vì bắt nhập 0.
+                    if (!confirm('Ô "Cần thanh toán" đang trống. Kỳ này không phải trả đồng nào?')) return;
+                    st.statementAmount = 0;
+                }
+                if (!st.statementDate || !st.dueDate) return alert('Vui lòng nhập ngày sao kê và ngày đến hạn');
+                if (st.dueDate <= st.statementDate) return alert('Ngày đến hạn phải sau ngày sao kê');
+                if (num(st.minimumPayment) > st.statementAmount) return alert('Số tối thiểu không thể lớn hơn số cần thanh toán');
+                st.minimumPayment = num(st.minimumPayment);
+                const card = this.cards.find(c => c.id === it.cardId);
+                if (card?.last4 && st.last4 && card.last4 !== st.last4
+                    && !confirm(`Thẻ ${card.name} đang lưu 4 số cuối ${card.last4}, còn sao kê là ${st.last4}. Vẫn lưu vào thẻ này?`)) return;
+                this.setStmtBusy('Đang lưu…');
+                if (await this.applyStatement(it)) this.showMessage(`Đã cập nhật ${it.cardName}`);
+                this.setStmtBusy('');
+            },
+            skipStatement(i) { this.syncStatementForms(); this.stmtItems[i].status = 'skipped'; this.renderStatementPanel(); },
+            closeStatementPanel() {
+                if (this.stmtItems.some(x => x.status === 'review') && !confirm('Còn sao kê chưa lưu. Đóng và bỏ qua?')) return;
+                this.stmtItems = [];
+                this.renderStatementPanel();
+            },
+
+            renderStatementPanel() {
+                const el = document.getElementById('statementPanel');
+                if (!el) return;
+                if (!this.stmtItems.length && !this.stmtBusy) { el.innerHTML = ''; return; }
+                const busy = this.stmtBusy ? `<div class="stmt-busy"><span class="spin"></span><span>${this.stmtBusy}</span></div>` : '';
+                const line = (label, was, now) => `<div class="stmt-line"><span>${label}</span><span>${was !== now ? `<span class="old">${was}</span>` : ''}<strong>${now}</strong></span></div>`;
+                const items = this.stmtItems.map((it, i) => {
+                    if (it.status === 'skipped') return '';
+                    if (it.status === 'undone') return `<div class="stmt-item text-gray" style="font-size:13px;">↩️ ${escapeHtml(it.cardName)}: đã trả về số cũ.</div>`;
+                    if (it.status === 'done') {
+                        const a = it.before, b = it.after;
+                        return `
+                            <div class="stmt-item">
+                                <div class="stmt-title">✅ ${escapeHtml(it.cardName)} <span class="text-gray" style="font-weight:500;">· sao kê ${fmtDate(it.st.statementDate)}</span></div>
+                                ${line('Cần thanh toán', fmtVND(a.statementAmount), fmtVND(b.statementAmount))}
+                                ${line('Tối thiểu', fmtVND(a.minimumPayment), fmtVND(b.minimumPayment))}
+                                ${line('Hạn trả', fmtDate(a.nextDueDate), fmtDate(b.nextDueDate))}
+                                ${line('Dư nợ hiện tại', fmtVND(a.currentBalance), fmtVND(b.currentBalance))}
+                                <button class="btn btn-sm btn-secondary mt-8" onclick="app.undoStatement(${i})">↩️ Hoàn tác</button>
+                            </div>`;
+                    }
+                    const { st } = it;
+                    const name = [st.bankName, st.cardName].filter(Boolean).join(' ') || 'Sao kê chưa rõ ngân hàng';
+                    const amt = (k, v) => `<input type="text" class="money" inputmode="${MONEY_MODE}" autocomplete="off" id="st-${k}-${i}" value="${v == null ? '' : (fmtMoneyInput(v) || '0')}" placeholder="Chưa đọc được">`;
+                    return `
+                        <div class="stmt-item">
+                            <div class="stmt-title">🧾 ${escapeHtml(name)}${st.last4 ? ` <span class="text-gray" style="font-weight:500;">· số cuối ${escapeHtml(st.last4)}</span>` : ''}</div>
+                            <div class="stmt-why">${it.reasons.map(escapeHtml).join('<br>')}</div>
+                            <div class="form-group">
+                                <label>Cập nhật vào thẻ</label>
+                                <select id="st-card-${i}" onchange="app.onStatementCardChange(${i})">
+                                    <option value="">— Chọn thẻ —</option>
+                                    ${this.cards.map(c => `<option value="${c.id}" ${c.id === it.cardId ? 'selected' : ''}>${escapeHtml(c.name)}${c.last4 ? ` (${escapeHtml(c.last4)})` : ''}</option>`).join('')}
+                                </select>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group"><label>Cần thanh toán (₫)</label>${amt('amount', st.statementAmount)}</div>
+                                <div class="form-group"><label>Tối thiểu (₫)</label>${amt('min', st.minimumPayment)}</div>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group"><label>Ngày sao kê</label><input type="date" id="st-date-${i}" value="${st.statementDate || ''}"></div>
+                                <div class="form-group"><label>Ngày đến hạn</label><input type="date" id="st-due-${i}" value="${st.dueDate || ''}"></div>
+                            </div>
+                            <div class="row-flex">
+                                <button class="btn btn-sm btn-success" onclick="app.confirmStatement(${i})" ${this.stmtBusy ? 'disabled' : ''}>💾 Lưu vào thẻ</button>
+                                <button class="btn btn-sm btn-secondary" onclick="app.skipStatement(${i})">Bỏ qua</button>
+                            </div>
+                        </div>`;
+                }).join('');
+                el.innerHTML = `
+                    <div class="stmt-panel">
+                        ${this.stmtItems.length ? `<div class="stmt-head"><span>Kết quả đọc sao kê</span><button class="btn btn-sm btn-secondary" onclick="app.closeStatementPanel()">Đóng</button></div>` : ''}
+                        ${busy}${items}
+                    </div>`;
             },
 
             // ============================================================
