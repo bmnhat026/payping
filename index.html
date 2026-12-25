@@ -1894,7 +1894,7 @@
                         <div class="item-card ${urg.cls}">
                             <div class="item-head" style="margin-bottom:6px;">
                                 <div style="min-width:0;">
-                                    <div class="item-title" style="margin-bottom:2px;">${escapeHtml(card.name)}</div>
+                                    <div class="item-title" style="margin-bottom:2px;">${escapeHtml(card.name)}${card.last4 ? ` <span class="text-gray" style="font-weight:500; font-size:13px;">•• ${escapeHtml(card.last4)}</span>` : ''}</div>
                                     ${grp ? `<div class="item-meta"><span class="badge badge-gray">🔗 Chung hạn mức: ${escapeHtml(grp)}</span></div>` : ''}
                                 </div>
                                 <div class="status-badge ${urg.badge}" style="white-space:nowrap;">${urg.label}</div>
@@ -1926,6 +1926,8 @@
             //  Nhận đúng thẻ theo 4 số cuối và số liệu hợp lý → ghi luôn (có nút Hoàn tác).
             //  Có điểm nào nghi ngờ → hiện form để người dùng xem lại rồi mới ghi.
             // ============================================================
+            // Tên thẻ hiện tại, để đổi tên thẻ thì giao dịch cũ cũng hiện tên mới. Thẻ đã xoá thì dùng tên lúc ghi.
+            txCardName(t) { return this.cards.find(c => c.id === t.cardId)?.name || t.cardName || ''; },
             stmtItems: [],
             stmtBusy: '',
 
@@ -1942,10 +1944,8 @@
                     this.setStmtBusy('Đang đọc sao kê, thường mất 10–30 giây…');
                     const list = await this.readStatements(payload);
                     if (!list.length) throw new Error('Không thấy sao kê thẻ tín dụng nào trong ảnh.');
-                    this.stmtItems = list.map(st => {
-                        const m = this.matchStatementCard(st);
-                        return { st, cardId: m.card ? m.card.id : '', sure: m.sure, status: 'review', reasons: [] };
-                    });
+                    this.stmtItems = list.map(st => ({ st, cardId: '', sure: false, status: 'review', reasons: [] }));
+                    this.assignStatementCards(this.stmtItems);
                     for (const it of this.stmtItems) {
                         it.reasons = this.statementReasons(it);
                         if (!it.reasons.length) await this.applyStatement(it);
@@ -2035,71 +2035,156 @@
                 return body.statements;
             },
 
-            // Mở app bằng liên kết điền sẵn: /#saoke?bank=…&last4=…&stmt=YYYY-MM-DD&due=YYYY-MM-DD&amount=…&min=…&installment=1
+            // Mở app bằng liên kết điền sẵn: /#saoke?bank=…&card=…&last4=…&stmt=YYYY-MM-DD&due=YYYY-MM-DD&amount=…&min=…
+            // Nhiều thẻ thì nối bằng dấu ";". Tuỳ chọn thêm:
+            //   installment=1  sao kê có trả góp
+            //   name=…         đề xuất tên mới cho thẻ
+            //   bal=…          dư nợ đã gồm trả góp, tính tới ngày sao kê
+            //   balmin=…       dư nợ hiện tại ít nhất là chừng này
+            //   info=1         không có kỳ sao kê, chỉ sửa tên, 4 số cuối và dư nợ
             // Ai cũng có thể tạo liên kết như vậy, nên chỉ điền vào form, không bao giờ tự ghi.
             openStatementLink() {
                 if (!location.hash.startsWith('#saoke?') || !this.cards.length || this.stmtBusy) return;
-                const q = new URLSearchParams(location.hash.slice(7));
+                const parts = location.hash.slice(7).split(';').filter(Boolean).slice(0, 20);
                 history.replaceState(null, '', location.pathname + location.search);
-                const date = (k) => { const v = q.get(k) || ''; return /^\d{4}-\d{2}-\d{2}$/.test(v) && toISODate(this.localDate(v)) === v ? v : null; };
-                const money = (k) => /^\d{1,11}$/.test(q.get(k) || '') ? Number(q.get(k)) : null;
-                const text = (k) => (q.get(k) || '').slice(0, 60) || null;
-                const st = {
-                    bankName: text('bank'), cardName: text('card'), last4: /^\d{4}$/.test(q.get('last4') || '') ? q.get('last4') : null,
-                    statementDate: date('stmt'), dueDate: date('due'), statementAmount: money('amount'), minimumPayment: money('min'),
-                    installment: q.get('installment') === '1', clear: true,
-                };
-                const m = this.matchStatementCard(st);
-                const it = { st, cardId: m.card ? m.card.id : '', sure: m.sure, status: 'review', reasons: [], fromLink: true };
-                this.stmtItems = [...this.stmtItems, it];
-                it.reasons = this.statementReasons(it);
+                const items = parts.map(part => {
+                    const q = new URLSearchParams(part);
+                    const date = (k) => { const v = q.get(k) || ''; return /^\d{4}-\d{2}-\d{2}$/.test(v) && toISODate(this.localDate(v)) === v ? v : null; };
+                    const money = (k) => /^\d{1,11}$/.test(q.get(k) || '') ? Number(q.get(k)) : null;
+                    const text = (k) => (q.get(k) || '').trim().slice(0, 60) || null;
+                    const st = {
+                        bankName: text('bank'), cardName: text('card'), last4: /^\d{4}$/.test(q.get('last4') || '') ? q.get('last4') : null,
+                        statementDate: date('stmt'), dueDate: date('due'), statementAmount: money('amount'), minimumPayment: money('min'),
+                        installment: q.get('installment') === '1', clear: true,
+                        newName: text('name'), balance: money('bal'), balanceMin: money('balmin'), infoOnly: q.get('info') === '1',
+                    };
+                    return { st, cardId: '', sure: false, status: 'review', reasons: [], fromLink: true };
+                });
+                this.stmtItems = [...this.stmtItems, ...items];
+                this.assignStatementCards(items);
+                this.refreshStatementReasons();
                 this.switchTab('cards');
                 this.renderStatementPanel();
             },
 
-            // Chỉ khớp 4 số cuối mới coi là chắc chắn. Trùng tên ngân hàng chỉ dùng để gợi ý sẵn thẻ trong form.
-            matchStatementCard(st) {
-                const exact = st.last4 ? this.cards.filter(c => c.last4 === st.last4) : [];
-                if (exact.length === 1) return { card: exact[0], sure: true };
-                const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]/g, '');
-                const bank = norm(st.bankName);
-                const pool = exact.length ? exact : this.cards.filter(c => bank && norm(c.name).includes(bank) && !(c.last4 && st.last4));
-                return { card: pool.length === 1 ? pool[0] : null, sure: false };
+            // Ghép sao kê với thẻ. Chỉ khớp 4 số cuối mới coi là chắc chắn. Khớp theo tên ngân hàng, dòng thẻ
+            // và ngày đến hạn chỉ để chọn sẵn thẻ trong form; hai thẻ (hoặc hai sao kê) ngang điểm thì bỏ trống.
+            assignStatementCards(items) {
+                const words = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+                const ALIAS = { tcb: 'techcom', stb: 'sacom', vcb: 'vietcom', bidv: 'bidv' };
+                const GENERIC = new Set(['visa', 'mastercard', 'master', 'jcb', 'credit', 'card', 'bank', 'the', 'tin', 'dung', 'platinum', 'gold', 'classic', 'world', 'signature', 'priority', 'premier', 'online', 'cashback', 'hoan', 'tien']);
+                const score = (st, c) => {
+                    if (c.last4 && st.last4 && c.last4 !== st.last4) return 0;
+                    const have = words(c.name).map(w => ALIAS[w] || w);
+                    let bank = words(st.bankName).join('');
+                    bank = (ALIAS[bank] || bank).replace(/bank$/, '');
+                    const bankHit = bank.length >= 2 && have.some(w => w.startsWith(bank));
+                    const hits = words(st.cardName).filter(w => w.length >= 3 && have.includes(w));
+                    if (!bankHit && !hits.some(w => !GENERIC.has(w))) return 0;
+                    const dom = c.type === 'fixed' && c.originalDueDate ? this.localDate(c.originalDueDate).getDate() : 0;
+                    const due = st.dueDate ? this.localDate(st.dueDate).getDate() : 0;
+                    return (bankHit ? 4 : 0) + hits.length * 2 + (dom && due && due >= dom && due - dom <= 3 ? 1 : 0);
+                };
+                const used = new Set(this.stmtItems.filter(x => x.cardId && x.status !== 'skipped').map(x => x.cardId));
+                let open = [];
+                for (const it of items) {
+                    const exact = it.st.last4 ? this.cards.filter(c => c.last4 === it.st.last4) : [];
+                    if (exact.length === 1) { it.cardId = exact[0].id; it.sure = true; used.add(it.cardId); }
+                    else open.push(it);
+                }
+                for (let again = true; again;) {
+                    again = false;
+                    const free = this.cards.filter(c => !used.has(c.id));
+                    for (const it of open) {
+                        const ranked = free.map(c => ({ c, s: score(it.st, c) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
+                        if (!ranked.length || (ranked[1] && ranked[1].s === ranked[0].s)) continue;
+                        const { c, s: best } = ranked[0];
+                        if (open.some(o => o !== it && score(o.st, c) >= best)) continue;
+                        it.cardId = c.id; used.add(c.id);
+                        open = open.filter(o => o !== it);
+                        again = true;
+                        break;
+                    }
+                }
+                items.forEach(it => this.fillStatementDate(it));
+            },
+
+            // Ảnh không hiện ngày sao kê: lấy theo ngày sao kê kỳ trước của thẻ, lùi từ hạn trả.
+            fillStatementDate(it) {
+                const { st } = it;
+                if (st.infoOnly || (st.statementDate && !it.dateGuessed)) return;
+                const card = this.cards.find(c => c.id === it.cardId);
+                let day = 0;
+                if (card && st.dueDate) {
+                    const last = (card.statements || [])[0]?.statementDate;
+                    if (last) day = this.localDate(last).getDate();
+                    else if (card.type === 'variable') day = card.transactionDate ? this.localDate(toISODate(new Date(card.transactionDate))).getDate() : 0;
+                    else day = num(card.statementDay);
+                }
+                if (day < 1) { if (it.dateGuessed) st.statementDate = null; it.dateGuessed = false; return; }
+                const due = this.localDate(st.dueDate);
+                const at = (back) => { const y = due.getFullYear(), m = due.getMonth() - back; return toISODate(new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()))); };
+                st.statementDate = this.dayGap(at(0), st.dueDate) >= 5 ? at(0) : at(1);
+                it.dateGuessed = true;
+            },
+            refreshStatementReasons() {
+                this.stmtItems.forEach(it => { if (it.status === 'review') it.reasons = this.statementReasons(it); });
+            },
+            // Đúng kỳ này, đúng số này đã lưu trên thẻ: chỉ còn tên và 4 số cuối để cập nhật.
+            sameStatementSaved(card, st) {
+                return (card.statements || []).some(x => x.statementDate === st.statementDate && x.dueDate === st.dueDate && x.amount === st.statementAmount && x.minimum === num(st.minimumPayment));
             },
 
             // Vì sao sao kê này không được tự ghi. Mảng rỗng = đủ tin cậy để ghi luôn.
             statementReasons(it) {
                 const { st } = it, why = [];
+                // risk: điểm khiến "Lưu tất cả" bỏ qua sao kê này, người dùng phải tự xem và lưu riêng.
+                it.risky = false;
+                const risk = (msg) => { it.risky = true; why.push(msg); };
                 if (it.fromLink) why.push('Số liệu lấy từ liên kết. So lại với sao kê rồi bấm lưu.');
                 const card = this.cards.find(c => c.id === it.cardId);
-                if (!card) why.push('Chưa biết sao kê này của thẻ nào, hãy chọn thẻ.');
-                else if (!it.sure) why.push('Kiểm tra giúp có đúng thẻ này không. Lưu xong app sẽ nhớ 4 số cuối, tháng sau tự nhận.');
+                if (!card) risk('Chưa biết sao kê này của thẻ nào, hãy chọn thẻ.');
+                else if (!it.sure) why.push('Kiểm tra giúp có đúng thẻ này không.' + (st.last4 ? ' Lưu xong app sẽ nhớ 4 số cuối, tháng sau tự nhận.' : ' Ảnh không có 4 số cuối, hãy điền trong phần sửa thẻ để tháng sau app tự nhận.'));
+                if (card && st.last4 && card.last4 && card.last4 !== st.last4) risk(`Thẻ đang lưu 4 số cuối ${card.last4}, khác với sao kê (${st.last4}).`);
+                if (it.cardId && this.stmtItems.filter(x => x.cardId === it.cardId && !['skipped', 'undone'].includes(x.status)).length > 1) risk('Có hơn một sao kê cho cùng thẻ này trong lần tải.');
+                if (st.infoOnly) { why.push('Không có số phải trả kỳ này, chỉ cập nhật các mục bên dưới.'); return why; }
+                if (card && this.sameStatementSaved(card, st) && it.fromLink) { why.push('Kỳ này đã lưu rồi, chỉ cập nhật tên thẻ và 4 số cuối.'); return why; }
                 const missing = [['statementAmount', 'số tiền cần trả'], ['minimumPayment', 'số tối thiểu'], ['statementDate', 'ngày sao kê'], ['dueDate', 'ngày đến hạn']]
                     .filter(([k]) => st[k] == null).map(([, l]) => l);
-                if (missing.length) why.push(`Không đọc được ${missing.join(', ')}.`);
-                else if (!st.clear) why.push('Ảnh có chỗ không rõ, hãy so lại số với sao kê.');
-                if (st.minimumPayment != null && st.statementAmount != null && st.minimumPayment > st.statementAmount) why.push('Số tối thiểu đang lớn hơn số cần trả.');
+                if (missing.length) risk(`Không đọc được ${missing.join(', ')}.`);
+                else if (!st.clear) risk('Ảnh có chỗ không rõ, hãy so lại số với sao kê.');
+                if (st.minimumPayment != null && st.statementAmount != null && st.minimumPayment > st.statementAmount) risk('Số tối thiểu đang lớn hơn số cần trả.');
                 if (st.statementDate && st.dueDate) {
                     const gap = this.dayGap(st.statementDate, st.dueDate);
-                    if (gap < 5 || gap > 60) why.push('Khoảng cách từ ngày sao kê đến hạn trả không bình thường.');
+                    if (gap < 5 || gap > 60) risk('Khoảng cách từ ngày sao kê đến hạn trả không bình thường.');
                 }
-                if (st.statementDate && this.getDaysUntil(this.localDate(st.statementDate)) > 0) why.push('Ngày sao kê nằm ở tương lai.');
+                if (st.statementDate && this.getDaysUntil(this.localDate(st.statementDate)) > 0) risk('Ngày sao kê nằm ở tương lai.');
                 if (card && st.statementDate) {
                     const saved = card.statements || [];
-                    if (saved.some(x => x.statementDate === st.statementDate)) why.push('Kỳ sao kê này đã lưu rồi. Lưu lại sẽ ghi đè số còn phải trả.');
-                    else if (saved.some(x => x.statementDate > st.statementDate)) why.push('Thẻ đã có sao kê mới hơn, đây là kỳ cũ.');
-                    else if (st.dueDate && card.nextDueDate && this.dayGap(st.dueDate, toISODate(new Date(card.nextDueDate))) >= 20) why.push('Sao kê này thuộc kỳ cũ hơn kỳ đang theo dõi, có thể bạn đã trả rồi.');
-                    if (card.lastPaidDate && toISODate(new Date(card.lastPaidDate)) > st.statementDate) why.push('Bạn đã ghi nhận một lần thanh toán sau ngày sao kê. Nếu lần đó trả cho kỳ này, hãy trừ ra khỏi số cần trả.');
+                    if (saved.some(x => x.statementDate === st.statementDate)) risk('Kỳ sao kê này đã lưu rồi. Lưu lại sẽ ghi đè số còn phải trả.');
+                    else if (saved.some(x => x.statementDate > st.statementDate)) risk('Thẻ đã có sao kê mới hơn, đây là kỳ cũ.');
+                    else if (st.dueDate && card.nextDueDate && this.dayGap(st.dueDate, toISODate(new Date(card.nextDueDate))) >= 20) risk('Sao kê này thuộc kỳ cũ hơn kỳ đang theo dõi, có thể bạn đã trả rồi.');
+                    if (card.lastPaidDate && toISODate(new Date(card.lastPaidDate)) > st.statementDate) risk('Bạn đã ghi nhận một lần thanh toán sau ngày sao kê. Nếu lần đó trả cho kỳ này, hãy trừ ra khỏi số cần trả.');
                 }
-                if (st.dueDate && this.getDaysUntil(this.localDate(st.dueDate)) < 0) why.push('Hạn trả của sao kê này đã qua.');
-                if (it.cardId && this.stmtItems.filter(x => x.cardId === it.cardId && x.status !== 'skipped').length > 1) why.push('Có hơn một sao kê cho cùng thẻ này trong lần tải.');
+                if (st.dueDate && this.getDaysUntil(this.localDate(st.dueDate)) < 0) risk('Hạn trả của sao kê này đã qua.');
                 return why;
             },
             localDate(iso) { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); },
             dayGap(a, b) { return Math.round((this.localDate(b) - this.localDate(a)) / 86400000); },
 
             // Các trường của thẻ thay đổi theo sao kê.
-            buildCardUpdateFromStatement(card, st) {
+            buildCardUpdateFromStatement(card, st, fromLink) {
+                const rename = st.newName && st.newName !== card.name ? { name: st.newName } : {};
+                const same = fromLink && this.sameStatementSaved(card, st);
+                if (st.infoOnly || same) {
+                    const upd = { ...rename, updatedAt: new Date().toISOString() };
+                    if (st.last4) upd.last4 = st.last4;
+                    if (st.infoOnly) {
+                        if (st.balance != null) upd.currentBalance = st.balance;
+                        if (st.statementAmount != null) { upd.statementAmount = st.statementAmount; upd.minimumPayment = num(st.minimumPayment); }
+                    }
+                    return upd;
+                }
                 const due = this.localDate(st.dueDate), stmt = this.localDate(st.statementDate);
                 const clamp = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
                 const upd = {
@@ -2108,6 +2193,7 @@
                     nextDueDate: due.toISOString(),
                     isPaid: false,
                     updatedAt: new Date().toISOString(),
+                    ...rename,
                 };
                 if (st.last4) upd.last4 = st.last4;
 
@@ -2134,7 +2220,8 @@
                 const later = mine.filter(t => String(t.date) > st.statementDate).reduce((s, t) => s + num(t.amount), 0);
                 const paying = st.installment || mine.some(t => t.payType === 'installment' && t.date && toISODate(addMonths(t.date, num(t.installmentMonths))) > st.statementDate);
                 const balance = st.statementAmount + later;
-                upd.currentBalance = paying ? Math.max(balance, num(card.currentBalance)) : balance;
+                upd.currentBalance = st.balance != null ? st.balance + later
+                    : Math.max(balance, num(st.balanceMin), paying ? num(card.currentBalance) : 0);
 
                 const row = { statementDate: st.statementDate, dueDate: st.dueDate, amount: st.statementAmount, minimum: st.minimumPayment, savedAt: upd.updatedAt };
                 upd.statements = [row, ...(card.statements || []).filter(x => x.statementDate !== st.statementDate)]
@@ -2149,10 +2236,10 @@
                         const snap = await t.get(ref);
                         if (!snap.exists()) throw new Error('Thẻ không tồn tại');
                         const fresh = { id: it.cardId, ...snap.data() };
-                        const upd = this.buildCardUpdateFromStatement(fresh, it.st);
+                        const upd = this.buildCardUpdateFromStatement(fresh, it.st, it.fromLink);
                         it.before = Object.fromEntries(Object.keys(upd).map(k => [k, fresh[k] === undefined ? null : fresh[k]]));
                         it.after = upd;
-                        it.cardName = fresh.name;
+                        it.cardName = upd.name || fresh.name;
                         t.update(ref, upd);
                     });
                     it.status = 'done';
@@ -2187,10 +2274,15 @@
             syncStatementForms() {
                 this.stmtItems.forEach((it, i) => {
                     const val = (k) => document.getElementById(`st-${k}-${i}`)?.value;
-                    if (it.status !== 'review' || val('amount') === undefined) return;
-                    const money = (v) => v.trim() === '' ? null : parseMoney(v);
-                    it.st = { ...it.st, statementAmount: money(val('amount')), minimumPayment: money(val('min')), statementDate: val('date') || null, dueDate: val('due') || null };
+                    if (it.status !== 'review' || val('card') === undefined) return;
                     it.cardId = val('card');
+                    if (val('name') !== undefined) it.st.newName = val('name').trim().slice(0, 60) || null;
+                    if (val('bal') !== undefined) it.st.balance = val('bal').trim() === '' ? null : parseMoney(val('bal'));
+                    if (it.st.infoOnly) return;
+                    const money = (v) => v.trim() === '' ? null : parseMoney(v);
+                    const date = val('date') || null;
+                    if (date !== it.st.statementDate) it.dateGuessed = false;
+                    it.st = { ...it.st, statementAmount: money(val('amount')), minimumPayment: money(val('min')), statementDate: date, dueDate: val('due') || null };
                 });
             },
             onStatementCardChange(i) {
@@ -2198,14 +2290,32 @@
                 const it = this.stmtItems[i];
                 const card = this.cards.find(c => c.id === it.cardId);
                 it.sure = !!(card && it.st.last4 && card.last4 === it.st.last4);
-                it.reasons = this.statementReasons(it);
+                this.fillStatementDate(it);
+                this.refreshStatementReasons();
                 this.renderStatementPanel();
+            },
+            async confirmAllStatements() {
+                if (this.stmtBusy) return;
+                this.syncStatementForms();
+                this.refreshStatementReasons();
+                const todo = this.stmtItems.filter(x => x.status === 'review' && !x.risky);
+                this.setStmtBusy('Đang lưu…');
+                let done = 0;
+                for (const it of todo) if (await this.applyStatement(it)) done++;
+                const left = this.stmtItems.filter(x => x.status === 'review').length;
+                this.setStmtBusy('');
+                this.showMessage([done ? `Đã cập nhật ${done} thẻ` : '', left ? `${left} mục cần bạn xem lại` : ''].filter(Boolean).join(' · '), !done);
             },
             async confirmStatement(i) {
                 this.syncStatementForms();
                 const it = this.stmtItems[i];
                 const { st } = it;
                 if (!it.cardId) return alert('Vui lòng chọn thẻ');
+                if (st.infoOnly) {
+                    this.setStmtBusy('Đang lưu…');
+                    if (await this.applyStatement(it)) this.showMessage(`Đã cập nhật ${it.cardName}`);
+                    return this.setStmtBusy('');
+                }
                 if (st.statementAmount == null) {
                     // Ô tiền của app hiện số 0 thành ô trống, nên phải hỏi lại thay vì bắt nhập 0.
                     if (!confirm('Ô "Cần thanh toán" đang trống. Kỳ này không phải trả đồng nào?')) return;
@@ -2242,21 +2352,31 @@
                         const a = it.before, b = it.after;
                         return `
                             <div class="stmt-item">
-                                <div class="stmt-title">✅ ${escapeHtml(it.cardName)} <span class="text-gray" style="font-weight:500;">· sao kê ${fmtDate(it.st.statementDate)}</span></div>
-                                ${line('Cần thanh toán', fmtVND(a.statementAmount), fmtVND(b.statementAmount))}
-                                ${line('Tối thiểu', fmtVND(a.minimumPayment), fmtVND(b.minimumPayment))}
-                                ${line('Hạn trả', fmtDate(a.nextDueDate), fmtDate(b.nextDueDate))}
-                                ${line('Dư nợ hiện tại', fmtVND(a.currentBalance), fmtVND(b.currentBalance))}
+                                <div class="stmt-title">✅ ${escapeHtml(it.cardName)} <span class="text-gray" style="font-weight:500;">${b.statements ? `· sao kê ${fmtDate(it.st.statementDate)}${it.dateGuessed ? ' (theo kỳ trước)' : ''}` : ''}</span></div>
+                                ${b.name ? line('Tên thẻ', escapeHtml(a.name || ''), escapeHtml(b.name)) : ''}
+                                ${b.statementAmount != null ? line('Cần thanh toán', fmtVND(a.statementAmount), fmtVND(b.statementAmount)) + line('Tối thiểu', fmtVND(a.minimumPayment), fmtVND(b.minimumPayment)) : ''}
+                                ${b.nextDueDate ? line('Hạn trả', fmtDate(a.nextDueDate), fmtDate(b.nextDueDate)) : ''}
+                                ${b.currentBalance != null ? line('Dư nợ hiện tại', fmtVND(a.currentBalance), fmtVND(b.currentBalance)) : ''}
                                 <button class="btn btn-sm btn-secondary mt-8" onclick="app.undoStatement(${i})">↩️ Hoàn tác</button>
                             </div>`;
                     }
                     const { st } = it;
+                    // Nhiều mục cùng lúc: mục không có gì đáng ngờ chỉ hiện tóm tắt, bấm vào mới mở form.
+                    const cur = this.cards.find(c => c.id === it.cardId);
+                    const compact = !!cur && !it.risky && this.stmtItems.filter(x => x.status === 'review').length > 1;
                     const name = [st.bankName, st.cardName].filter(Boolean).join(' ') || 'Sao kê chưa rõ ngân hàng';
                     const amt = (k, v) => `<input type="text" class="money" inputmode="${MONEY_MODE}" autocomplete="off" id="st-${k}-${i}" value="${v == null ? '' : (fmtMoneyInput(v) || '0')}" placeholder="Chưa đọc được">`;
                     return `
                         <div class="stmt-item">
                             <div class="stmt-title">🧾 ${escapeHtml(name)}${st.last4 ? ` <span class="text-gray" style="font-weight:500;">· số cuối ${escapeHtml(st.last4)}</span>` : ''}</div>
-                            <div class="stmt-why">${it.reasons.map(escapeHtml).join('<br>')}</div>
+                            ${compact ? `
+                            ${line('Vào thẻ', escapeHtml(cur.name), escapeHtml(st.newName || cur.name))}
+                            ${st.infoOnly ? (st.balance != null ? line('Dư nợ hiện tại', fmtVND(cur.currentBalance), fmtVND(st.balance)) : '')
+                                : line('Cần thanh toán', fmtVND(st.statementAmount), fmtVND(st.statementAmount)) + line('Hạn trả', fmtDate(st.dueDate), fmtDate(st.dueDate))
+                                + (it.dateGuessed ? line('Ngày sao kê (theo kỳ trước)', fmtDate(st.statementDate), fmtDate(st.statementDate)) : '')}` : ''}
+                            <details class="fold" ${!compact || it.openForm ? 'open' : ''} ontoggle="app.stmtItems[${i}].openForm = this.open">
+                            <summary><span class="fold-title">✏️ Xem và sửa</span></summary>
+                            <div class="stmt-why mt-8">${it.reasons.map(escapeHtml).join('<br>')}</div>
                             <div class="form-group">
                                 <label>Cập nhật vào thẻ</label>
                                 <select id="st-card-${i}" onchange="app.onStatementCardChange(${i})">
@@ -2264,24 +2384,31 @@
                                     ${this.cards.map(c => `<option value="${c.id}" ${c.id === it.cardId ? 'selected' : ''}>${escapeHtml(c.name)}${c.last4 ? ` (${escapeHtml(c.last4)})` : ''}</option>`).join('')}
                                 </select>
                             </div>
-                            <div class="form-row">
+                            ${it.fromLink ? `<div class="${st.balance != null ? 'form-row' : ''}">
+                                <div class="form-group"><label>Tên thẻ mới (để trống nếu giữ tên cũ)</label><input type="text" id="st-name-${i}" maxlength="60" autocomplete="off" value="${escapeHtml(st.newName || '')}"></div>
+                                ${st.balance != null ? `<div class="form-group"><label>Dư nợ${st.infoOnly ? ' hiện tại' : ' tới ngày sao kê'} (₫)</label>${amt('bal', st.balance)}</div>` : ''}
+                            </div>` : ''}
+                            ${st.infoOnly ? '' : `<div class="form-row">
                                 <div class="form-group"><label>Cần thanh toán (₫)</label>${amt('amount', st.statementAmount)}</div>
                                 <div class="form-group"><label>Tối thiểu (₫)</label>${amt('min', st.minimumPayment)}</div>
                             </div>
                             <div class="form-row">
-                                <div class="form-group"><label>Ngày sao kê</label><input type="date" id="st-date-${i}" value="${st.statementDate || ''}"></div>
+                                <div class="form-group"><label>Ngày sao kê${it.dateGuessed ? ' (theo kỳ trước)' : ''}</label><input type="date" id="st-date-${i}" value="${st.statementDate || ''}"></div>
                                 <div class="form-group"><label>Ngày đến hạn</label><input type="date" id="st-due-${i}" value="${st.dueDate || ''}"></div>
-                            </div>
+                            </div>`}
                             <div class="row-flex">
                                 <button class="btn btn-sm btn-success" onclick="app.confirmStatement(${i})" ${this.stmtBusy ? 'disabled' : ''}>💾 Lưu vào thẻ</button>
                                 <button class="btn btn-sm btn-secondary" onclick="app.skipStatement(${i})">Bỏ qua</button>
                             </div>
+                            </details>
                         </div>`;
                 }).join('');
                 el.innerHTML = `
                     <div class="stmt-panel">
                         ${this.stmtItems.length ? `<div class="stmt-head"><span>Kết quả đọc sao kê</span><button class="btn btn-sm btn-secondary" onclick="app.closeStatementPanel()">Đóng</button></div>` : ''}
-                        ${busy}${items}
+                        ${busy}${this.stmtItems.filter(x => x.status === 'review').length > 1 && !this.stmtBusy ? `
+                            <button class="btn btn-success mt-8" onclick="app.confirmAllStatements()">💾 Lưu tất cả</button>
+                            <div class="text-gray" style="font-size:12px; margin-top:6px;">Kiểm tra từng mục có đúng thẻ không trước khi lưu. Mục còn thiếu hoặc đáng ngờ sẽ được giữ lại để bạn xem.</div>` : ''}${items}
                     </div>`;
             },
 
@@ -2580,7 +2707,7 @@
                                     <div class="form-group" style="margin-bottom:10px;"><label>Hình thức</label><select id="edit-tx-paytype-${t.id}"><option value="one_time">Quẹt 1 lần</option><option value="installment" ${t.payType === 'installment' ? 'selected' : ''}>Trả góp</option></select></div>
                                     <div class="form-group" style="margin-bottom:10px;"><label>Số tháng (nếu trả góp)</label><input type="number" id="edit-tx-months-${t.id}" value="${num(t.installmentMonths) || ''}" min="1" step="1" inputmode="numeric"></div>
                                 </div>
-                                <div class="text-gray" style="font-size:12px; margin-bottom:12px;">Thẻ: ${escapeHtml(t.cardName || '')} · dư nợ & hoàn tiền sẽ được tính lại theo số tiền/danh mục mới.</div>
+                                <div class="text-gray" style="font-size:12px; margin-bottom:12px;">Thẻ: ${escapeHtml(this.txCardName(t))} · dư nợ & hoàn tiền sẽ được tính lại theo số tiền/danh mục mới.</div>
                                 <div class="row-flex">
                                     <button class="btn btn-sm btn-success" onclick="app.saveTransactionEdit('${t.id}')">💾 Lưu</button>
                                     <button class="btn btn-sm btn-secondary" onclick="app.cancelEditTransaction()">Hủy</button>
@@ -2594,7 +2721,7 @@
                         <div class="tx-row">
                             <div class="tx-main">
                                 <div class="tx-amount">${fmtVND(t.amount)} ${t.isCash ? '<span class="badge badge-cash">💵 Rút tiền</span> ' : ''}<span class="badge badge-gray">${catLabel(t.category)}</span></div>
-                                <div class="tx-sub">${escapeHtml(t.cardName || '')}${t.description ? ' · ' + escapeHtml(t.description) : ''}</div>
+                                <div class="tx-sub">${escapeHtml(this.txCardName(t))}${t.description ? ' · ' + escapeHtml(t.description) : ''}</div>
                                 ${t.isCash ? `<div class="tx-sub">${this.cashSummaryText(t)}</div>` : ''}
                             </div>
                             <div class="tx-right">
