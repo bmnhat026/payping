@@ -30,15 +30,16 @@ const FORMAT = jsonSchemaOutputFormat({
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["bankName", "cardName", "last4", "statementDate", "dueDate", "statementAmount", "minimumPayment", "clear"],
+        required: ["bankName", "cardName", "last4", "statementDate", "dueDate", "statementAmount", "minimumPayment", "installment", "clear"],
         properties: {
           bankName: { type: ["string", "null"], description: "Tên ngắn thông dụng của ngân hàng, VD: Techcombank, VIB, VPBank" },
           cardName: { type: ["string", "null"], description: "Tên dòng thẻ in trên sao kê" },
           last4: { type: ["string", "null"], description: "Đúng 4 số cuối của thẻ chính" },
           statementDate: { type: ["string", "null"], description: "Ngày chốt sao kê, YYYY-MM-DD" },
           dueDate: { type: ["string", "null"], description: "Ngày đến hạn thanh toán, YYYY-MM-DD" },
-          statementAmount: { type: ["integer", "null"], description: "Số tiền cần trả để thanh toán toàn bộ kỳ này, đồng" },
-          minimumPayment: { type: ["integer", "null"], description: "Số tiền thanh toán tối thiểu, đồng" },
+          statementAmount: { type: ["number", "null"], description: "Số tiền cần trả để thanh toán toàn bộ kỳ này, đồng, giữ nguyên phần lẻ nếu có" },
+          minimumPayment: { type: ["number", "null"], description: "Số tiền thanh toán tối thiểu, đồng, giữ nguyên phần lẻ nếu có" },
+          installment: { type: "boolean", description: "true nếu sao kê có dòng trả góp (trả góp, instalment, EPP...)" },
           clear: { type: "boolean", description: "true chỉ khi mọi con số và ngày ở trên đọc được rõ ràng" },
         },
       },
@@ -51,7 +52,7 @@ const SYSTEM = `Bạn đọc sao kê thẻ tín dụng của ngân hàng Việt 
 - Mỗi thẻ (mỗi bản sao kê) là một phần tử trong "statements". Nhiều ảnh có thể là các trang, hoặc các đoạn cắt chồng nhau, của cùng một sao kê: gộp lại thành một. Nếu tài liệu không phải sao kê thẻ tín dụng thì trả danh sách rỗng.
 - Chỉ ghi giá trị nhìn thấy trong tài liệu. Không thấy, bị che hoặc mờ thì để null; không suy đoán, không tự tính.
 - statementAmount: số phải trả để hết nợ kỳ sao kê này (thường ghi "Dư nợ cuối kỳ", "Tổng số tiền phải thanh toán", "Total payment due"). Không lấy hạn mức, dư nợ kỳ trước, tổng chi tiêu trong kỳ hay phần gốc trả góp chưa đến kỳ. Nếu ngân hàng đang nợ lại khách (số dư có) thì ghi 0.
-- Số tiền là đồng Việt Nam, số nguyên: "12.345.678" và "12,345,678" đều là 12345678. Số tiền bằng ngoại tệ thì để null.
+- Số tiền là đồng Việt Nam: "12.345.678" và "12,345,678" đều là 12345678. Một số ngân hàng in thêm 2 số lẻ: "12,345,678.90" là 12345678.90, không phải 1234567890. Số tiền bằng ngoại tệ thì để null.
 - Ngày trên sao kê Việt Nam viết ngày/tháng/năm. Đổi sang YYYY-MM-DD.
 - last4: chỉ 4 số cuối. Không ghi số thẻ đầy đủ ở bất kỳ trường nào.
 - clear: false nếu có con số hay ngày nào bạn không chắc.
@@ -101,7 +102,8 @@ const isDate = (v: unknown): v is string => {
   const d = new Date(`${v}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 };
-const money = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < 1e11 ? (v as number) : null);
+// Làm tròn LÊN tới đồng: trả thiếu vài xu cũng bị tính là chưa trả hết.
+const money = (v: unknown) => (typeof v === "number" && v >= 0 && v < 1e11 ? Math.ceil(v) : null);
 const text = (v: unknown) => (typeof v === "string" ? v.replace(/\d[\d\s-]{6,}\d/g, "").trim().slice(0, 60) || null : null);
 
 export function clean(s: Record<string, unknown>) {
@@ -113,6 +115,7 @@ export function clean(s: Record<string, unknown>) {
     dueDate: isDate(s.dueDate) ? s.dueDate : null,
     statementAmount: money(s.statementAmount),
     minimumPayment: money(s.minimumPayment),
+    installment: s.installment === true,
     clear: s.clear === true,
   };
 }

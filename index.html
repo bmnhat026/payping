@@ -1206,6 +1206,7 @@
                         this.renderDashboard();
                         this.populateCardSelects();
                         this.refreshSuggestions();
+                        this.openStatementLink();
                     },
                     (err) => console.error('cards listener:', err)
                 );
@@ -2034,6 +2035,28 @@
                 return body.statements;
             },
 
+            // Mở app bằng liên kết điền sẵn: /#saoke?bank=…&last4=…&stmt=YYYY-MM-DD&due=YYYY-MM-DD&amount=…&min=…&installment=1
+            // Ai cũng có thể tạo liên kết như vậy, nên chỉ điền vào form, không bao giờ tự ghi.
+            openStatementLink() {
+                if (!location.hash.startsWith('#saoke?') || !this.cards.length || this.stmtBusy) return;
+                const q = new URLSearchParams(location.hash.slice(7));
+                history.replaceState(null, '', location.pathname + location.search);
+                const date = (k) => { const v = q.get(k) || ''; return /^\d{4}-\d{2}-\d{2}$/.test(v) && toISODate(this.localDate(v)) === v ? v : null; };
+                const money = (k) => /^\d{1,11}$/.test(q.get(k) || '') ? Number(q.get(k)) : null;
+                const text = (k) => (q.get(k) || '').slice(0, 60) || null;
+                const st = {
+                    bankName: text('bank'), cardName: text('card'), last4: /^\d{4}$/.test(q.get('last4') || '') ? q.get('last4') : null,
+                    statementDate: date('stmt'), dueDate: date('due'), statementAmount: money('amount'), minimumPayment: money('min'),
+                    installment: q.get('installment') === '1', clear: true,
+                };
+                const m = this.matchStatementCard(st);
+                const it = { st, cardId: m.card ? m.card.id : '', sure: m.sure, status: 'review', reasons: [], fromLink: true };
+                this.stmtItems = [...this.stmtItems, it];
+                it.reasons = this.statementReasons(it);
+                this.switchTab('cards');
+                this.renderStatementPanel();
+            },
+
             // Chỉ khớp 4 số cuối mới coi là chắc chắn. Trùng tên ngân hàng chỉ dùng để gợi ý sẵn thẻ trong form.
             matchStatementCard(st) {
                 const exact = st.last4 ? this.cards.filter(c => c.last4 === st.last4) : [];
@@ -2047,6 +2070,7 @@
             // Vì sao sao kê này không được tự ghi. Mảng rỗng = đủ tin cậy để ghi luôn.
             statementReasons(it) {
                 const { st } = it, why = [];
+                if (it.fromLink) why.push('Số liệu lấy từ liên kết. So lại với sao kê rồi bấm lưu.');
                 const card = this.cards.find(c => c.id === it.cardId);
                 if (!card) why.push('Chưa biết sao kê này của thẻ nào, hãy chọn thẻ.');
                 else if (!it.sure) why.push('Kiểm tra giúp có đúng thẻ này không. Lưu xong app sẽ nhớ 4 số cuối, tháng sau tự nhận.');
@@ -2108,7 +2132,7 @@
                 // không gồm phần góp chưa đến kỳ, nên không hạ dư nợ xuống dưới mức đang theo dõi.
                 const mine = this.transactions.filter(t => t.cardId === card.id);
                 const later = mine.filter(t => String(t.date) > st.statementDate).reduce((s, t) => s + num(t.amount), 0);
-                const paying = mine.some(t => t.payType === 'installment' && t.date && toISODate(addMonths(t.date, num(t.installmentMonths))) > st.statementDate);
+                const paying = st.installment || mine.some(t => t.payType === 'installment' && t.date && toISODate(addMonths(t.date, num(t.installmentMonths))) > st.statementDate);
                 const balance = st.statementAmount + later;
                 upd.currentBalance = paying ? Math.max(balance, num(card.currentBalance)) : balance;
 
@@ -3675,6 +3699,7 @@
             const menu = e.target.closest && e.target.closest('details.menu');
             app.closeMenus(menu);
         });
+        window.addEventListener('hashchange', () => app.openStatementLink());
         document.addEventListener('DOMContentLoaded', () => app.init());
 
         if ('serviceWorker' in navigator) {
